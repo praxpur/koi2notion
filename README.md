@@ -1,5 +1,5 @@
 <div align="center">
-  <h1>📚 Koi2Notion GUI</h1>
+  <h1>📚 Koi2Notion</h1>
   <p><strong>优雅地将 Kindle 笔记同步到 Notion</strong></p>
   <p>
     <img src="https://img.shields.io/badge/Electron-32-47848F?style=flat&logo=electron&logoColor=white" alt="Electron">
@@ -16,10 +16,10 @@
 
 ### 核心功能
 - 📖 **智能解析** - 自动识别 Kindle 中英文剪贴板格式
-- 🔄 **双向同步** - 将高亮和笔记同步到 Notion 数据库
+- 🔄 **同步到 Notion** - 桌面版和命令行共用一个同步引擎
 - 🎯 **智能去重** - NFC 标准化 + 模糊匹配，避免重复同步
 - 📝 **笔记配对** - 自动将笔记关联到对应的高亮下方
-- 👀 **文件监听** - 基于 `fs.watch` 实时检测 `My Clippings.txt` 变化并同步
+- 👀 **文件监听** - 定期检查 `My Clippings.txt` 并同步变化
 - 🔖 **书籍管理** - 自动创建书籍页面，记录作者信息
 
 ### 界面特性
@@ -66,6 +66,21 @@ npm run build:mac
 npm run build:linux
 ```
 
+### 命令行
+
+下载 Release 中的 CLI ZIP，解压后用 Node.js 20 或更新版本运行。
+
+```bash
+node koi2notion.js --help
+node koi2notion.js --config ./config.json
+node koi2notion.js --config ./config.json --watch
+```
+
+从源码构建后运行 `node dist/cli.js`，也可以在构建后执行 `npm link`，使用 `koi2notion` 命令。
+单次同步遇到错误时返回非零退出码。监听模式启动时先同步一次，再检查文件变化。失败的同步会在后续检查中重试。
+
+原 Python 版的 `notion_token`、`database_id`、`clippings_file`、`title_alias` 和 `watch_interval` 可以通过 `--config` 直接读入。剪贴板的相对路径以配置文件所在目录为基准。桌面配置中的字段同样可用于 CLI。引擎兼容两个旧版已经写入 Notion 的高亮和关联笔记。
+
 ### 首次配置
 
 #### 1️⃣ 配置 Notion
@@ -111,7 +126,7 @@ npm run build:linux
    - 选择 `My Clippings.txt` 文件路径
    - 点击「保存配置」
 
-#### 3️⃣ 开始同步
+#### 3️⃣ 在桌面版开始同步
 
 **方式一：立即同步**
 - 进入「同步」页面
@@ -127,6 +142,8 @@ npm run build:linux
 ---
 
 ## 🛠️ 开发指南
+
+源码构建需要 Node.js 20 或更新版本。
 
 ### 技术栈
 
@@ -146,10 +163,10 @@ npm run build:linux
 ```bash
 # 克隆仓库
 git clone <repository-url>
-cd koi2notion-gui
+cd koi2notion
 
 # 安装依赖
-npm install
+npm ci
 
 # 开发模式（热重载）
 npm run dev
@@ -163,8 +180,9 @@ npm run build:renderer
 # 构建完整应用
 npm run build
 
-# 运行单元测试
+# 运行单元测试与类型检查
 npm test
+npm run typecheck
 
 # 构建平台包
 npm run build:win      # Windows
@@ -175,12 +193,15 @@ npm run build:linux    # Linux
 ### 项目结构
 
 ```
-koi2notion-gui/
+koi2notion/
 ├── electron/                   # Electron 主进程
 │   ├── main.ts                # 应用入口、窗口管理、IPC 处理
 │   ├── preload.ts             # 安全的 API 桥接
 │   └── tsconfig.json          # 主进程 TypeScript 配置
 ├── src/
+│   ├── cli.ts                 # 命令行入口
+│   ├── config.ts              # 配置加载与旧版字段兼容
+│   ├── sync.ts                # CLI 与桌面版共用的同步和监听入口
 │   ├── components/            # React 组件
 │   │   ├── ConfigPanel.tsx   # 配置页面（Token、数据库、文件选择）
 │   │   ├── SyncPanel.tsx     # 同步页面（立即同步、监听模式）
@@ -197,6 +218,7 @@ koi2notion-gui/
 │   ├── main.tsx              # React 入口
 │   └── index.css             # 全局样式
 ├── dist/                      # 编译输出
+│   ├── cli.js                 # 独立 CLI 构建产物
 │   ├── main.js               # 编译后的主进程
 │   ├── preload.js            # 编译后的预加载脚本
 │   └── renderer/             # 编译后的渲染进程
@@ -214,8 +236,7 @@ koi2notion-gui/
 #### 1. Notion API 客户端 (`utils/notion.ts`)
 ```typescript
 // 主要功能
-- testConnection()      // 测试 Notion 连接
-- getDatabase()         // 获取数据库信息
+- resolveDatabase()     // 验证访问权限，读取数据库属性
 - queryPageByTitle()    // 按书名查询页面
 - createPage()          // 创建新书籍页面
 - getPageBlocks()       // 获取页面现有内容
@@ -250,8 +271,8 @@ koi2notion-gui/
 4. **创建页面** - 如不存在，创建新页面并写入书名和作者
 5. **去重检查** - 读取已有 Quote 块，标准化对比避免重复
 6. **配对笔记** - 根据页码/位置范围，将笔记附加到对应高亮
-7. **追加内容** - 构建 Notion 块（Divider → Quote → Note → Date）
-8. **更新状态** - 记录文件签名，避免下次重复同步
+7. **追加内容** - 写入分隔线、含关联笔记的引用块和日期
+8. **更新状态** - 监听期间仅在整轮同步成功后记住已处理的文件签名
 
 ---
 
@@ -259,10 +280,7 @@ koi2notion-gui/
 
 ### 配置文件位置
 
-配置文件自动保存在系统用户目录：
-- **Windows**: `%APPDATA%\kindle2notion-gui\config.json`
-- **macOS**: `~/Library/Application Support/kindle2notion-gui/config.json`
-- **Linux**: `~/.config/kindle2notion-gui/config.json`
+桌面版把配置保存在 Electron 用户数据目录中。CLI 默认读取当前目录的 `config.json`，也可用 `--config` 指定路径。
 
 ### 配置文件格式
 
@@ -282,7 +300,7 @@ koi2notion-gui/
 | `databaseId` | string | 目标数据库 ID（32位） |
 | `clippingsFile` | string | `My Clippings.txt` 完整路径 |
 | `titleAlias` | object\|null | 书名映射表（可选） |
-| `watchInterval` | number | 文件监听间隔（秒），默认 300 |
+| `watchInterval` | number | 文件检查间隔（秒），默认 300 |
 
 ### 书名映射（可选）
 
@@ -302,9 +320,7 @@ koi2notion-gui/
 ## ❓ 常见问题
 
 ### Q1: 应用无法启动？
-**A:** 检查是否安装了必要的系统依赖：
-- Windows: 需要 WebView2 Runtime（通常已预装）
-- 尝试重新安装应用
+**A:** 下载与你的系统匹配的桌面包，解压或安装后再启动。
 
 ### Q2: 连接测试失败？
 **A:** 请确认：
@@ -367,7 +383,7 @@ koi2notion-gui/
 
 ## 🙏 致谢
 
-- 原 Python 版本：[kindle2notion](../kindle2notion)
+- 原 Python 版本：[kindle2notion](https://github.com/jeffrey-jacob/kindle2notion)
 - UI 灵感来源：[Readest](../readest)
 - 图标库：[Lucide](https://lucide.dev/)
 - 开源框架：[Electron](https://www.electronjs.org/)、[React](https://react.dev/)、[Tailwind CSS](https://tailwindcss.com/)

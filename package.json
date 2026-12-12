@@ -1,14 +1,14 @@
 {
   "name": "koi2notion-gui",
-  "version": "1.0.0",
-  "description": "Kindle Clippings to Notion - 图形化界面版本",
+  "version": "1.1.0",
+  "description": "Kindle Clippings to Notion, with desktop and command-line interfaces",
   "main": "dist/main.js",
   "scripts": {
     "dev": "concurrently \"npm run dev:vite\" \"npm run dev:electron\"",
     "dev:vite": "vite",
-    "dev:electron": "wait-on http://localhost:5173 && cross-env NODE_ENV=development electron .",
+    "dev:electron": "npm run build:main && wait-on http://localhost:5173 && cross-env NODE_ENV=development electron .",
     "build": "npm run build:main && npm run build:renderer && npm run build:cli",
-    "build:main": "tsc -p electron/tsconfig.json",
+    "build:main": "esbuild electron/main.ts electron/preload.ts --bundle --platform=node --target=node20 --external:electron --outdir=dist",
     "build:renderer": "vite build",
     "build:win": "npm run build && electron-builder --win",
     "build:mac": "npm run build && electron-builder --mac",
@@ -16,7 +16,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "preview": "vite preview",
-    "build:cli": "esbuild src/cli.ts --bundle --platform=node --target=node18 --outfile=dist/cli.js --banner:js=\"#!/usr/bin/env node\""
+    "build:cli": "esbuild src/cli.ts --bundle --platform=node --target=node20 --outfile=dist/cli.js --banner:js=\"#!/usr/bin/env node\"",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p electron/tsconfig.json"
   },
   "keywords": [
     "kindle",
@@ -44,7 +45,7 @@
     "vite-plugin-electron": "^0.28.0",
     "vitest": "^2.1.0",
     "wait-on": "^8.0.0",
-    "esbuild": "^0.20.0"
+    "esbuild": "^0.21.5"
   },
   "dependencies": {
     "lucide-react": "^0.460.0",
@@ -59,15 +60,11 @@
       "output": "release"
     },
     "files": [
-      "dist/**/*",
-      "package.json",
-      "!dist/renderer/.vite"
-    ],
-    "extraResources": [
-      {
-        "from": "dist/renderer",
-        "to": "renderer"
-      }
+      "dist/main.js",
+      "dist/preload.js",
+      "dist/renderer/**/*",
+      "LICENSE",
+      "package.json"
     ],
     "win": {
       "target": [
@@ -90,5 +87,8 @@
   },
   "bin": {
     "koi2notion": "./dist/cli.js"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

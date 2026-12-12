@@ -1,134 +1,43 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Play, Pause, RefreshCw, AlertCircle, CheckCircle2, Loader2, BookOpen } from 'lucide-react';
 import { useAppStore } from '@/store';
-import { NotionClient, syncBookToNotion } from '@/utils/notion';
-import { parseClippings } from '@/utils/parser';
-import { FileSignature } from '@/types';
 
 export default function SyncPanel() {
-  const { config, syncState, setSyncState, addLog, isWatching, setIsWatching, resetSyncState } = useAppStore();
-  const [syncing, setSyncing] = useState(false);
-
-  useEffect(() => {
-    if (isWatching) {
-      window.electronAPI.onFileChanged(handleFileChanged);
-    }
-  }, [isWatching]);
-
-  async function handleFileChanged(_signature: FileSignature) {
-    addLog('检测到文件变化，开始同步...');
-    await performSync();
-  }
+  const { config, syncState, addLog, isWatching, setIsWatching } = useAppStore();
+  const [requestPending, setRequestPending] = useState(false);
+  const [watchPending, setWatchPending] = useState(false);
+  const syncing = requestPending || syncState.isRunning;
 
   async function handleSync() {
-    if (!config) {
-      addLog('请先完成配置');
-      return;
-    }
-
-    const exists = await window.electronAPI.checkFileExists(config.clippingsFile);
-    if (!exists) {
-      addLog(`文件不存在: ${config.clippingsFile}`);
-      return;
-    }
-
-    await performSync();
-  }
-
-  async function performSync() {
     if (!config || syncing) return;
-
-    setSyncing(true);
-    resetSyncState();
-    setSyncState({ isRunning: true });
-
+    setRequestPending(true);
     try {
-      addLog('开始读取 Kindle 剪贴板...');
-      const rawText = await window.electronAPI.readClippings(config.clippingsFile);
-
-      addLog('解析剪贴板内容...');
-      const books = parseClippings(rawText);
-
-      if (books.length === 0) {
-        addLog('未找到任何笔记或高亮');
-        setSyncState({ isRunning: false });
-        return;
-      }
-
-      addLog(`找到 ${books.length} 本书的笔记`);
-      setSyncState({ totalBooks: books.length, processedBooks: 0 });
-
-      const client = new NotionClient(config.notionToken);
-      const results = [];
-
-      for (let i = 0; i < books.length; i++) {
-        const book = books[i];
-        setSyncState({
-          currentBook: book.title,
-          processedBooks: i + 1,
-        });
-
-        addLog(`同步: ${book.title} (${book.author || '未知作者'})`);
-
-        const result = await syncBookToNotion(
-          book,
-          client,
-          config.databaseId,
-          config.titleAlias || undefined
-        );
-
-        results.push(result);
-
-        if (result.error) {
-          addLog(`✗ ${book.title}: ${result.error}`);
-        } else {
-          addLog(`✓ ${book.title}: 新增 ${result.added} 条，跳过 ${result.skipped} 条`);
-        }
-      }
-
-      setSyncState({
-        isRunning: false,
-        currentBook: null,
-        results,
-      });
-
-      const totalAdded = results.reduce((sum, r) => sum + r.added, 0);
-      const totalSkipped = results.reduce((sum, r) => sum + r.skipped, 0);
-      addLog(`同步完成！新增 ${totalAdded} 条，跳过 ${totalSkipped} 条`);
-
-      // Update sync state
-      const signature = await window.electronAPI.getFileSignature(config.clippingsFile);
-      if (signature) {
-        const state = await window.electronAPI.loadSyncState();
-        state[config.clippingsFile] = signature;
-        await window.electronAPI.saveSyncState(state);
-      }
-
-    } catch (error: any) {
-      addLog(`同步失败: ${error.message}`);
-      setSyncState({ isRunning: false, currentBook: null });
+      await window.electronAPI.runSync(config);
+    } catch (error) {
+      addLog('同步失败 · ' + (error instanceof Error ? error.message : String(error)));
     } finally {
-      setSyncing(false);
+      setRequestPending(false);
     }
   }
 
   async function handleToggleWatch() {
-    if (!config) {
-      addLog('请先完成配置');
-      return;
-    }
-
-    if (isWatching) {
-      await window.electronAPI.stopWatch();
-      setIsWatching(false);
-      addLog('已停止监听');
-    } else {
-      await window.electronAPI.startWatch(config.clippingsFile, config.watchInterval);
-      setIsWatching(true);
-      addLog(`开始监听文件变化 (间隔: ${config.watchInterval}秒)`);
+    if (!config || watchPending) return;
+    setWatchPending(true);
+    try {
+      if (isWatching) {
+        await window.electronAPI.stopWatch();
+        addLog('已停止监听');
+      } else {
+        await window.electronAPI.startWatch(config);
+        addLog('已开始监听，每 ' + config.watchInterval + ' 秒检查一次');
+      }
+      setIsWatching(!isWatching);
+    } catch (error) {
+      addLog('监听操作失败 · ' + (error instanceof Error ? error.message : String(error)));
+    } finally {
+      setWatchPending(false);
     }
   }
-
   const hasResults = syncState.results.length > 0;
   const totalAdded = syncState.results.reduce((sum, r) => sum + r.added, 0);
   const totalSkipped = syncState.results.reduce((sum, r) => sum + r.skipped, 0);
@@ -162,7 +71,7 @@ export default function SyncPanel() {
 
             <button
               onClick={handleToggleWatch}
-              disabled={!config}
+              disabled={!config || watchPending}
               className={`flex-1 min-w-[200px] flex items-center justify-center gap-2 px-6 py-3
                        rounded-lg transition-colors font-medium
                        disabled:opacity-50 disabled:cursor-not-allowed ${
@@ -209,14 +118,14 @@ export default function SyncPanel() {
                     {syncState.processedBooks} / {syncState.totalBooks} 本书
                   </span>
                   <span>
-                    {Math.round((syncState.processedBooks / syncState.totalBooks) * 100)}%
+                    {Math.round((syncState.processedBooks / Math.max(1, syncState.totalBooks)) * 100)}%
                   </span>
                 </div>
                 <div className="w-full h-2 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
                   <div
                     className="h-full bg-primary-600 transition-all duration-300"
                     style={{
-                      width: `${(syncState.processedBooks / syncState.totalBooks) * 100}%`,
+                      width: `${(syncState.processedBooks / Math.max(1, syncState.totalBooks)) * 100}%`,
                     }}
                   ></div>
                 </div>

@@ -19,3 +19,6 @@ Thumbs.db
 # Config
 config.json
 sync_state.json
+\
+# TypeScript build metadata\
+*.tsbuildinfo

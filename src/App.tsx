@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { BookOpen, CheckCircle, XCircle } from 'lucide-react';
 import ConfigPanel from './components/ConfigPanel';
 import SyncPanel from './components/SyncPanel';
@@ -8,6 +8,52 @@ import { useAppStore } from './store';
 function App() {
   const [activeTab, setActiveTab] = useState<'sync' | 'config' | 'logs'>('sync');
   const { config, isWatching } = useAppStore();
+
+  useEffect(() => {
+    const unsubscribe = window.electronAPI.onSyncEvent(event => {
+      const { addLog, resetSyncState, setSyncState, syncState } = useAppStore.getState();
+      switch (event.type) {
+        case 'start':
+          resetSyncState();
+          setSyncState({ isRunning: true });
+          addLog('开始读取 Kindle 剪贴板');
+          break;
+        case 'parsed':
+          setSyncState({ totalBooks: event.total });
+          addLog(event.total ? '找到 ' + event.total + ' 本书的笔记' : '未找到任何笔记或高亮');
+          break;
+        case 'book':
+          setSyncState({ currentBook: event.title });
+          addLog('正在同步 ' + event.title);
+          break;
+        case 'result': {
+          const { bookTitle, added, skipped, error } = event.result;
+          setSyncState({ processedBooks: syncState.processedBooks + 1 });
+          addLog(error ? bookTitle + ' 同步失败 · ' + error : bookTitle + ' · 新增 ' + added + ' 条，跳过 ' + skipped + ' 条');
+          break;
+        }
+        case 'finish':
+          setSyncState({ isRunning: false, currentBook: null, results: event.results });
+          addLog(event.success ? '同步完成' : '同步结束，部分书籍处理失败');
+          break;
+        case 'error':
+          setSyncState({ isRunning: false, currentBook: null });
+          addLog('同步失败 · ' + event.message);
+          break;
+      }
+    });
+
+    let cancelled = false;
+    void window.electronAPI.loadConfig().then(loaded => {
+      if (!cancelled && loaded) useAppStore.getState().setConfig(loaded);
+    }).catch((error: Error) => {
+      if (!cancelled) useAppStore.getState().addLog('加载配置失败 · ' + error.message);
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, []);
 
   return (
     <div className="flex flex-col h-screen bg-gradient-to-br from-gray-50 to-gray-100 dark:from-gray-900 dark:to-gray-800">

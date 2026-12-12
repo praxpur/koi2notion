@@ -1,12 +1,17 @@
 import { app, BrowserWindow, ipcMain, dialog } from 'electron';
-import * as path from 'path';
-import * as fs from 'fs/promises';
-import { existsSync, statSync, watch, FSWatcher } from 'fs';
-
-const isDevelopment = process.env.NODE_ENV === 'development';
+import { rename, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { Config } from '../src/types';
+import { loadConfig, normalizeConfig, requireConfig } from '../src/config';
+import { SyncSession } from '../src/sync';
+import { NotionClient } from '../src/utils/notion';
 
 let mainWindow: BrowserWindow | null = null;
-let fileWatcher: FSWatcher | null = null;
+let watchEnabled = false;
+
+const sync = new SyncSession(event => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('sync-event', event);
+});
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -15,7 +20,7 @@ function createWindow() {
     minWidth: 800,
     minHeight: 600,
     webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
+      preload: join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
     },
@@ -23,140 +28,85 @@ function createWindow() {
     frame: true,
   });
 
-  if (isDevelopment) {
-    mainWindow.loadURL('http://localhost:5173');
+  if (process.env.NODE_ENV === 'development' && !app.isPackaged) {
+    void mainWindow.loadURL('http://localhost:5173');
     mainWindow.webContents.openDevTools();
   } else {
-    mainWindow.loadFile(path.join(__dirname, 'renderer/index.html'));
+    void mainWindow.loadFile(join(__dirname, 'renderer/index.html'));
   }
 
   mainWindow.on('closed', () => {
     mainWindow = null;
-    stopFileWatcher();
+    watchEnabled = false;
+    sync.stop();
   });
 }
 
 app.whenReady().then(createWindow);
-
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit();
-  }
+  if (process.platform !== 'darwin') app.quit();
 });
-
 app.on('activate', () => {
-  if (mainWindow === null) {
-    createWindow();
-  }
+  if (BrowserWindow.getAllWindows().length === 0) createWindow();
 });
 
-// IPC Handlers
 ipcMain.handle('select-file', async () => {
-  const result = await dialog.showOpenDialog({
+  if (!mainWindow) return null;
+
+  const result = await dialog.showOpenDialog(mainWindow, {
     properties: ['openFile'],
     filters: [
       { name: 'Text Files', extensions: ['txt'] },
       { name: 'All Files', extensions: ['*'] },
     ],
   });
-  return result.filePaths[0] || null;
+  return result.canceled ? null : result.filePaths[0];
 });
 
-ipcMain.handle('load-config', async () => {
-  const configPath = path.join(app.getPath('userData'), 'config.json');
-  try {
-    const data = await fs.readFile(configPath, 'utf-8');
-    return JSON.parse(data);
-  } catch {
-    return null;
-  }
-});
-
-ipcMain.handle('save-config', async (_, config) => {
-  const configPath = path.join(app.getPath('userData'), 'config.json');
-  await fs.writeFile(configPath, JSON.stringify(config, null, 2), 'utf-8');
-  return true;
-});
-
-ipcMain.handle('read-clippings', async (_, filePath: string) => {
-  try {
-    const data = await fs.readFile(filePath, 'utf-8');
-    // Remove BOM if present
-    return data.replace(/^﻿/, '');
-  } catch (error: any) {
-    throw new Error(`Failed to read file: ${error.message}`);
-  }
-});
-
-ipcMain.handle('check-file-exists', async (_, filePath: string) => {
-  return existsSync(filePath);
-});
-
-ipcMain.handle('get-file-signature', async (_, filePath: string) => {
-  try {
-    const stats = statSync(filePath);
-    return {
-      mtime: stats.mtimeMs,
-      size: stats.size,
-    };
-  } catch {
-    return null;
-  }
-});
-
-ipcMain.handle('start-watch', async (_, filePath: string, interval: number) => {
-  stopFileWatcher();
-
-  if (!existsSync(filePath)) {
-    throw new Error(`File not found: ${filePath}`);
-  }
-
-  // 使用 fs.watch 实时监听文件变化，interval 作为防抖窗口（毫秒）
-  const debounceMs = Math.max(interval * 1000, 1000);
-  let debounceTimer: NodeJS.Timeout | null = null;
-
-  fileWatcher = watch(filePath, () => {
-    if (debounceTimer) {
-      clearTimeout(debounceTimer);
-    }
-    debounceTimer = setTimeout(() => {
-      if (mainWindow && existsSync(filePath)) {
-        const stats = statSync(filePath);
-        mainWindow.webContents.send('file-changed', {
-          mtime: stats.mtimeMs,
-          size: stats.size,
-        });
-      }
-    }, debounceMs);
-  });
-
-  return true;
-});
-
-ipcMain.handle('stop-watch', async () => {
-  stopFileWatcher();
-  return true;
-});
-
-function stopFileWatcher() {
-  if (fileWatcher) {
-    fileWatcher.close();
-    fileWatcher = null;
-  }
+function configPath(): string {
+  return join(app.getPath('userData'), 'config.json');
 }
 
-ipcMain.handle('load-sync-state', async () => {
-  const statePath = path.join(app.getPath('userData'), 'sync_state.json');
+ipcMain.handle('load-config', async () => {
+  const file = configPath();
   try {
-    const data = await fs.readFile(statePath, 'utf-8');
-    return JSON.parse(data);
-  } catch {
-    return {};
+    return await loadConfig(file);
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException;
+    if (failure.code === 'ENOENT' && failure.path === file) return null;
+    throw error;
   }
 });
 
-ipcMain.handle('save-sync-state', async (_, state) => {
-  const statePath = path.join(app.getPath('userData'), 'sync_state.json');
-  await fs.writeFile(statePath, JSON.stringify(state, null, 2), 'utf-8');
+ipcMain.handle('save-config', async (_, input: Config) => {
+  const config = await normalizeConfig(input, app.getPath('userData'));
+  requireConfig(config);
+  const file = configPath();
+  const candidate = file + '.tmp';
+  await writeFile(candidate, JSON.stringify(config, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+  await rename(candidate, file);
+  if (watchEnabled) sync.watch(config);
   return true;
+});
+
+ipcMain.handle('test-connection', async (_, token: string, id: string) => {
+  const client = new NotionClient(token.trim());
+  const database = await client.resolveDatabase(id.trim());
+  return database.name;
+});
+
+ipcMain.handle('run-sync', async (_, input: Config) => {
+  const config = await normalizeConfig(input, app.getPath('userData'));
+  return sync.run(config);
+});
+
+ipcMain.handle('start-watch', async (_, input: Config) => {
+  const config = await normalizeConfig(input, app.getPath('userData'));
+  sync.watch(config);
+  watchEnabled = true;
+});
+
+ipcMain.handle('stop-watch', () => {
+  watchEnabled = false;
+  sync.stop();
 });

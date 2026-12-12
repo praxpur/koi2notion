@@ -1,410 +1,296 @@
-import {
-  Book,
-  Clipping,
-  SyncResult,
-  NotionPage,
-  NotionBlock,
-  NotionDatabase,
-  NotionQueryResponse,
-  NotionBlockListResponse,
-  NotionRichText,
-  NotionTitleProperty,
-} from '@/types';
+import type {
+  Book, Clipping, SyncResult, NotionPage, NotionBlock, NotionDatabase, NotionRichText,
+} from '../types';
 
 const NOTION_API_BASE = 'https://api.notion.com/v1';
 const NOTION_VERSION = '2022-06-28';
 const MAX_TEXT_LENGTH = 2000;
 const MAX_RETRIES = 3;
 const BLOCK_CHUNK_SIZE = 100;
+const NOTE_SEPARATOR = '\n\n📝 ';
+
+interface Database {
+  id: string;
+  name: string;
+  titleProperty: string;
+  authorProperty?: string;
+}
+
+interface NotionList<T> {
+  results: T[];
+  has_more: boolean;
+  next_cursor: string | null;
+}
+
+class NotionError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
 
 export class NotionClient {
-  private headers: HeadersInit;
+  constructor(private readonly token: string) {}
 
-  constructor(token: string) {
-    this.headers = {
-      'Authorization': `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      'Notion-Version': NOTION_VERSION,
+  async resolveDatabase(id: string): Promise<Database> {
+    let database: NotionDatabase;
+    try {
+      database = await this.request('GET', '/databases/' + encodeURIComponent(id));
+    } catch (error) {
+      if (!(error instanceof NotionError) || error.status !== 404) throw error;
+      const children = await this.getPageBlocks(id);
+      const databases = children.filter(block => block.type === 'child_database' && block.id);
+      if (databases.length !== 1) throw error;
+      id = databases[0].id!;
+      database = await this.request('GET', '/databases/' + encodeURIComponent(id));
+    }
+
+    const properties = database.properties ?? {};
+    const titleProperty = Object.entries(properties).find(([, property]) => property.type === 'title')?.[0];
+    if (!titleProperty) throw new Error('目标 Notion 数据库缺少标题属性');
+    return {
+      id: database.id || id,
+      name: plainText(database.title),
+      titleProperty,
+      authorProperty: properties['作者']?.type === 'rich_text' ? '作者' : undefined,
     };
   }
 
-  async testConnection(): Promise<boolean> {
-    try {
-      const response = await this.fetchWithRetry(`${NOTION_API_BASE}/users/me`);
-      return response.ok;
-    } catch {
-      return false;
-    }
+  async queryPageByTitle(database: Database, title: string): Promise<NotionPage | undefined> {
+    const data = await this.request<NotionList<NotionPage>>('POST', this.queryPath(database), {
+      filter: { property: database.titleProperty, title: { equals: title } },
+      page_size: 2,
+    }, true);
+    if (data.results.length > 1) throw new Error('Notion 中有多个同名页面：' + title);
+    return data.results[0];
   }
 
-  async getDatabase(databaseId: string): Promise<NotionDatabase> {
-    const response = await this.fetchWithRetry(
-      `${NOTION_API_BASE}/databases/${databaseId}`
-    );
-    if (!response.ok) {
-      throw new Error(`Database not found: ${databaseId}`);
-    }
-    return response.json();
+  async queryAllPages(database: Database): Promise<NotionPage[]> {
+    return this.list(cursor => this.request('POST', this.queryPath(database), {
+      page_size: 100,
+      start_cursor: cursor,
+    }, true));
   }
 
-  async queryPageByTitle(databaseId: string, title: string): Promise<NotionPage | null> {
-    const response = await this.fetchWithRetry(
-      `${NOTION_API_BASE}/databases/${databaseId}/query`,
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          filter: {
-            property: '书名',
-            title: {
-              equals: title,
-            },
-          },
-          page_size: 1,
-        }),
-      }
-    );
-
-    const data: NotionQueryResponse = await response.json();
-    return data.results && data.results.length > 0 ? data.results[0] : null;
-  }
-
-  async queryAllPageTitles(databaseId: string): Promise<Map<string, string>> {
-    const titles = new Map<string, string>();
-    let hasMore = true;
-    let startCursor: string | undefined;
-
-    while (hasMore) {
-      const body: Record<string, unknown> = { page_size: 100 };
-      if (startCursor) body.start_cursor = startCursor;
-
-      const response = await this.fetchWithRetry(
-        `${NOTION_API_BASE}/databases/${databaseId}/query`,
-        {
-          method: 'POST',
-          body: JSON.stringify(body),
-        }
-      );
-
-      const data: NotionQueryResponse = await response.json();
-
-      for (const page of data.results || []) {
-        const title = extractTitle(page);
-        if (title) {
-          titles.set(page.id, title);
-        }
-      }
-
-      hasMore = data.has_more;
-      startCursor = data.next_cursor ?? undefined;
+  async createPage(database: Database, title: string, author: string): Promise<NotionPage> {
+    const properties: Record<string, unknown> = {
+      [database.titleProperty]: { title: splitText(title) },
+    };
+    if (database.authorProperty && author) {
+      properties[database.authorProperty] = { rich_text: splitText(author) };
     }
-
-    return titles;
-  }
-
-  async createPage(databaseId: string, title: string, author: string): Promise<NotionPage> {
-    const response = await this.fetchWithRetry(`${NOTION_API_BASE}/pages`, {
-      method: 'POST',
-      body: JSON.stringify({
-        parent: { database_id: databaseId },
-        properties: {
-          '书名': {
-            title: [{ text: { content: title } }],
-          },
-          '作者': {
-            rich_text: author ? [{ text: { content: author } }] : [],
-          },
-        },
-      }),
-    });
-
-    if (!response.ok) {
-      const error = await response.json();
-      throw new Error(`Failed to create page: ${error.message}`);
-    }
-
-    return response.json();
+    return this.request('POST', '/pages', { parent: { database_id: database.id }, properties });
   }
 
   async getPageBlocks(pageId: string): Promise<NotionBlock[]> {
-    const blocks: NotionBlock[] = [];
-    let hasMore = true;
-    let startCursor: string | undefined;
-
-    while (hasMore) {
-      const url = startCursor
-        ? `${NOTION_API_BASE}/blocks/${pageId}/children?start_cursor=${startCursor}`
-        : `${NOTION_API_BASE}/blocks/${pageId}/children`;
-
-      const response = await this.fetchWithRetry(url);
-      const data: NotionBlockListResponse = await response.json();
-
-      blocks.push(...(data.results || []));
-      hasMore = data.has_more;
-      startCursor = data.next_cursor ?? undefined;
-    }
-
-    return blocks;
+    const path = '/blocks/' + encodeURIComponent(pageId) + '/children';
+    return this.list(cursor => this.request('GET', cursor ? path + '?start_cursor=' + encodeURIComponent(cursor) : path));
   }
 
-  async appendBlocks(pageId: string, blocks: NotionBlock[]): Promise<void> {
-    // Split into chunks of 100 blocks (Notion API limit)
-    for (let i = 0; i < blocks.length; i += BLOCK_CHUNK_SIZE) {
-      const chunk = blocks.slice(i, i + BLOCK_CHUNK_SIZE);
-      const response = await this.fetchWithRetry(
-        `${NOTION_API_BASE}/blocks/${pageId}/children`,
-        {
-          method: 'PATCH',
-          body: JSON.stringify({ children: chunk }),
-        }
-      );
+  async appendBlocks(pageId: string, groups: NotionBlock[][]): Promise<void> {
+    const path = '/blocks/' + encodeURIComponent(pageId) + '/children';
+    let chunk: NotionBlock[] = [];
+    for (const group of groups) {
+      if (chunk.length + group.length > BLOCK_CHUNK_SIZE) {
+        await this.request('PATCH', path, { children: chunk });
+        chunk = [];
+      }
+      chunk.push(...group);
+    }
+    if (chunk.length) await this.request('PATCH', path, { children: chunk });
+  }
+
+  private queryPath(database: Database): string {
+    return '/databases/' + encodeURIComponent(database.id) + '/query';
+  }
+
+  private async list<T>(read: (cursor?: string) => Promise<NotionList<T>>): Promise<T[]> {
+    const results: T[] = [];
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await read(cursor);
+      results.push(...page.results);
+      if (!page.has_more) return results;
+      if (!page.next_cursor || seen.has(page.next_cursor)) {
+        throw new Error('Notion 返回了无效的分页游标');
+      }
+      cursor = page.next_cursor;
+      seen.add(cursor);
+    } while (cursor);
+    return results;
+  }
+
+  private async request<T>(method: string, path: string, body?: unknown, safeToRetry = method === 'GET'): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      let response: Response;
+      try {
+        response = await fetch(NOTION_API_BASE + path, {
+          method,
+          headers: {
+            Authorization: 'Bearer ' + this.token,
+            'Content-Type': 'application/json',
+            'Notion-Version': NOTION_VERSION,
+          },
+          body: body === undefined ? undefined : JSON.stringify(body),
+          signal: AbortSignal.timeout(30_000),
+        });
+      } catch (error) {
+        if (!safeToRetry || attempt >= MAX_RETRIES) throw error;
+        await delay(1000 * (attempt + 1));
+        continue;
+      }
+
+      if (attempt < MAX_RETRIES && (response.status === 429 || (safeToRetry && response.status >= 500))) {
+        const retryAfter = Number(response.headers.get('retry-after')) || attempt + 1;
+        await response.body?.cancel();
+        await delay(Math.min(Math.max(retryAfter, 1), 60) * 1000);
+        continue;
+      }
 
       if (!response.ok) {
-        const error = await response.json();
-        throw new Error(`Failed to append blocks: ${error.message}`);
+        const error = await response.json().catch(() => null);
+        throw new NotionError(response.status, 'Notion HTTP ' + response.status + (error?.message ? ' · ' + error.message : ''));
       }
+      return response.json() as Promise<T>;
     }
   }
+}
 
-  private async fetchWithRetry(
-    url: string,
-    options?: RequestInit,
-    retries = 0
-  ): Promise<Response> {
-    try {
-      const response = await fetch(url, {
-        ...options,
-        headers: this.headers,
-      });
-
-      if (response.status === 429 && retries < MAX_RETRIES) {
-        const retryAfter = parseInt(response.headers.get('Retry-After') || '1');
-        await new Promise(resolve => setTimeout(resolve, retryAfter * 1000));
-        return this.fetchWithRetry(url, options, retries + 1);
-      }
-
-      if (response.status >= 500 && retries < MAX_RETRIES) {
-        await new Promise(resolve => setTimeout(resolve, 1000 * (retries + 1)));
-        return this.fetchWithRetry(url, options, retries + 1);
-      }
-
-      return response;
-    } catch (error) {
-      if (retries < MAX_RETRIES) {
-        await new Promise(resolve => setTimeout(resolve, 1000 * (retries + 1)));
-        return this.fetchWithRetry(url, options, retries + 1);
-      }
-      throw error;
-    }
-  }
+function delay(milliseconds: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, milliseconds));
 }
 
 export async function syncBookToNotion(
   book: Book,
   client: NotionClient,
-  databaseId: string,
-  titleAlias?: Record<string, string>
+  database: Database,
+  titleAlias?: Record<string, string>,
 ): Promise<SyncResult> {
-  const title = titleAlias?.[book.title] || book.title;
+  const title = titleAlias && Object.hasOwn(titleAlias, book.title) ? titleAlias[book.title] || book.title : book.title;
 
   try {
-    const page = await findOrCreatePage(client, databaseId, title, book.author);
-    const newItems = await computeNewItems(client, page.id, book.highlights);
+    const items = pairNotesWithHighlights(book.highlights);
+    const page = await findOrCreatePage(client, database, title, book.author);
+    const existing = extractExistingQuotes(await client.getPageBlocks(page.id));
+    const pending = items.filter(item => {
+      const normalized = normalizeText(item.text);
+      if (!normalized || existing.has(normalized)) return false;
+      existing.add(normalized);
+      return true;
+    });
 
-    if (newItems.length > 0) {
-      const blocks = newItems.flatMap(buildClippingBlocks);
-      await client.appendBlocks(page.id, blocks);
-    }
-
-    return {
-      bookTitle: title,
-      added: newItems.length,
-      skipped: book.highlights.length - newItems.length,
-    };
+    await client.appendBlocks(page.id, pending.map(buildClippingBlocks));
+    return { bookTitle: title, added: pending.length, skipped: items.length - pending.length };
   } catch (error) {
-    return {
-      bookTitle: title,
-      added: 0,
-      skipped: 0,
-      error: error instanceof Error ? error.message : String(error),
-    };
+    return { bookTitle: title, added: 0, skipped: 0, error: error instanceof Error ? error.message : String(error) };
   }
 }
 
-async function findOrCreatePage(
-  client: NotionClient,
-  databaseId: string,
-  title: string,
-  author: string
-): Promise<NotionPage> {
-  // 1. 精确匹配
-  const exact = await client.queryPageByTitle(databaseId, title);
+async function findOrCreatePage(client: NotionClient, database: Database, title: string, author: string): Promise<NotionPage> {
+  const exact = await client.queryPageByTitle(database, title);
   if (exact) return exact;
 
-  // 2. 模糊匹配：遍历所有页面标题，做归一化比对
-  const allTitles = await client.queryAllPageTitles(databaseId);
-  const normalizedTarget = normalizeText(title);
-
-  for (const [pageId, pageTitle] of allTitles) {
-    if (normalizeText(pageTitle) === normalizedTarget) {
-      return { id: pageId, properties: {} };
-    }
-  }
-
-  // 3. 都不匹配则创建新页面
-  return client.createPage(databaseId, title, author);
-}
-
-async function computeNewItems(
-  client: NotionClient,
-  pageId: string,
-  highlights: Clipping[]
-): Promise<Clipping[]> {
-  const existingBlocks = await client.getPageBlocks(pageId);
-  const existingTexts = extractExistingQuotes(existingBlocks);
-
-  const items = pairNotesWithHighlights(highlights);
-
-  return items.filter(item => {
-    const normalized = normalizeText(item.text);
-    return normalized && !existingTexts.has(normalized);
+  const normalized = normalizeText(title);
+  const matches = (await client.queryAllPages(database)).filter(page => {
+    const property = page.properties[database.titleProperty] as { title?: NotionRichText[] } | undefined;
+    return normalizeText(plainText(property?.title)) === normalized;
   });
+  if (matches.length > 1) throw new Error('Notion 中有多个归一化后同名的页面：' + title);
+
+  return matches[0] ?? client.createPage(database, title, author);
 }
 
-function extractTitle(page: NotionPage): string {
-  const prop = page.properties['书名'] as NotionTitleProperty | undefined;
-  return prop?.title?.[0]?.plain_text ?? '';
+function plainText(richText?: NotionRichText[]): string {
+  return (richText ?? []).map(run => run.plain_text ?? run.text?.content ?? '').join('');
+}
+
+function blockText(block: NotionBlock): string {
+  return plainText((block[block.type] as { rich_text?: NotionRichText[] } | undefined)?.rich_text);
 }
 
 function extractExistingQuotes(blocks: NotionBlock[]): Set<string> {
   const quotes = new Set<string>();
-
-  for (const block of blocks) {
-    if (block.type === 'quote') {
-      const richText = (block.quote as { rich_text?: NotionRichText[] })?.rich_text || [];
-      const text = richText.map(rt => rt.plain_text || '').join('');
-      if (text) {
-        quotes.add(normalizeText(text));
-      }
+  for (let index = 0; index < blocks.length; index++) {
+    if (blocks[index].type !== 'quote') continue;
+    const text = blockText(blocks[index]);
+    const next = blocks[index + 1];
+    quotes.add(normalizeText(text));
+    const inlineNotes = text.split(NOTE_SEPARATOR);
+    quotes.add(normalizeText(inlineNotes[0]));
+    for (const note of inlineNotes.slice(1)) {
+      quotes.add(normalizeText(inlineNotes[0] + NOTE_SEPARATOR + note));
+    }
+    if (next?.type === 'paragraph') {
+      const note = blockText(next).trimStart();
+      if (note.startsWith('📝 ')) quotes.add(normalizeText(text + '\n\n' + note));
     }
   }
-
   return quotes;
 }
 
 function pairNotesWithHighlights(clippings: Clipping[]): Clipping[] {
   const items: Clipping[] = [];
-
   for (const clipping of clippings) {
-    if (
-      clipping.isNote &&
-      items.length > 0 &&
-      !items[items.length - 1].isNote &&
-      notesBelongToHighlight(items[items.length - 1], clipping)
-    ) {
-      // This is a note for the previous highlight
-      items[items.length - 1] = {
-        ...items[items.length - 1],
-        text: items[items.length - 1].text + '\n\n📝 ' + clipping.text,
-      };
+    const previous = items.at(-1);
+    if (clipping.isNote && previous && !previous.isNote && notesBelongToHighlight(previous, clipping)) {
+      previous.text += NOTE_SEPARATOR + clipping.text;
     } else {
-      items.push(clipping);
+      items.push({ ...clipping });
     }
   }
-
   return items;
 }
 
 function notesBelongToHighlight(highlight: Clipping, note: Clipping): boolean {
-  if (note.location && highlight.location) {
-    return rangesOverlap(note.location, highlight.location);
-  }
-  if (note.page && highlight.page) {
-    return rangesOverlap(note.page, highlight.page);
-  }
+  if (note.location && highlight.location) return rangesOverlap(note.location, highlight.location);
+  if (note.page && highlight.page) return rangesOverlap(note.page, highlight.page);
   return false;
 }
 
 function rangesOverlap(a: string, b: string): boolean {
-  const [aStart, aEnd] = parseRange(a);
-  const [bStart, bEnd] = parseRange(b);
-
-  if (aStart === null || bStart === null || aEnd === null || bEnd === null) {
-    return a === b;
-  }
-
-  return aStart <= bEnd && bStart <= aEnd;
-}
-
-function parseRange(value: string): [number | null, number | null] {
-  const match = value.match(/^\s*(\d+)(?:-(\d+))?/);
-  if (!match) return [null, null];
-
-  const start = parseInt(match[1]);
-  const end = match[2] ? parseInt(match[2]) : start;
-
-  return [start, end];
+  const range = /^\s*(\d+)(?:-(\d+))?/;
+  const first = a.match(range);
+  const second = b.match(range);
+  if (!first || !second) return a === b;
+  return Number(first[1]) <= Number(second[2] ?? second[1]) && Number(second[1]) <= Number(first[2] ?? first[1]);
 }
 
 function buildClippingBlocks(item: Clipping): NotionBlock[] {
   const blocks: NotionBlock[] = [
     { type: 'divider', divider: {} },
-    {
-      type: 'quote',
-      quote: {
-        rich_text: splitText(item.text),
-      },
-    },
+    { type: 'quote', quote: { rich_text: splitText(item.text) } },
   ];
 
-  if (item.date) {
-    const formatted = formatDate(item.date);
-    if (formatted) {
-      blocks.push({
-        type: 'paragraph',
-        paragraph: {
-          rich_text: [
-            {
-              type: 'text',
-              text: { content: `Added on ${formatted}` },
-              annotations: { italic: true, color: 'gray' },
-            },
-          ],
-        },
-      });
-    }
+  const date = new Date(item.date);
+  if (!Number.isNaN(date.getTime())) {
+    const formatted = date.toLocaleString('zh-CN', {
+      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+    });
+    blocks.push({
+      type: 'paragraph',
+      paragraph: {
+        rich_text: [{
+          type: 'text',
+          text: { content: 'Added on ' + formatted },
+          annotations: { italic: true, color: 'gray' },
+        }],
+      },
+    });
   }
-
   return blocks;
 }
 
 function splitText(text: string): NotionRichText[] {
   const chunks: NotionRichText[] = [];
-  for (let i = 0; i < text.length; i += MAX_TEXT_LENGTH) {
-    chunks.push({
-      type: 'text',
-      text: { content: text.slice(i, i + MAX_TEXT_LENGTH) },
-    });
+  for (let start = 0; start < text.length;) {
+    let end = Math.min(start + MAX_TEXT_LENGTH, text.length);
+    if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+    chunks.push({ type: 'text', text: { content: text.slice(start, end) } });
+    start = end;
   }
   return chunks;
 }
 
 function normalizeText(text: string): string {
-  return text.normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
-}
-
-function formatDate(date: string): string {
-  try {
-    const parsed = new Date(date);
-    if (isNaN(parsed.getTime())) return '';
-
-    return parsed.toLocaleString('zh-CN', {
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  } catch {
-    return '';
-  }
+  return text.normalize('NFC').toLowerCase().replace(/ß/g, 'ss').replace(/ς/g, 'σ').replace(/\s+/g, ' ').trim();
 }

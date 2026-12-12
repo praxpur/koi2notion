@@ -2,14 +2,11 @@ export interface ElectronAPI {
   selectFile: () => Promise<string | null>;
   loadConfig: () => Promise<Config | null>;
   saveConfig: (config: Config) => Promise<boolean>;
-  readClippings: (filePath: string) => Promise<string>;
-  checkFileExists: (filePath: string) => Promise<boolean>;
-  getFileSignature: (filePath: string) => Promise<FileSignature | null>;
-  startWatch: (filePath: string, interval: number) => Promise<boolean>;
-  stopWatch: () => Promise<boolean>;
-  loadSyncState: () => Promise<Record<string, FileSignature>>;
-  saveSyncState: (state: Record<string, FileSignature>) => Promise<boolean>;
-  onFileChanged: (callback: (signature: FileSignature) => void) => void;
+  testConnection: (token: string, databaseId: string) => Promise<string>;
+  runSync: (config: Config) => Promise<boolean>;
+  startWatch: (config: Config) => Promise<void>;
+  stopWatch: () => Promise<void>;
+  onSyncEvent: (callback: (event: SyncEvent) => void) => () => void;
 }
 
 declare global {
@@ -24,11 +21,6 @@ export interface Config {
   clippingsFile: string;
   titleAlias: Record<string, string> | null;
   watchInterval: number;
-}
-
-export interface FileSignature {
-  mtime: number;
-  size: number;
 }
 
 export interface Clipping {
@@ -60,7 +52,13 @@ export interface SyncState {
   processedBooks: number;
 }
 
-// ---- Notion API 类型 ----
+export type SyncEvent =
+  | { type: 'start' }
+  | { type: 'parsed'; total: number }
+  | { type: 'book'; title: string }
+  | { type: 'result'; result: SyncResult }
+  | { type: 'finish'; success: boolean; results: SyncResult[] }
+  | { type: 'error'; message: string };
 
 export interface NotionRichText {
   type: 'text';
@@ -70,37 +68,19 @@ export interface NotionRichText {
   href?: string | null;
 }
 
-export interface NotionTitleProperty {
-  title: NotionRichText[];
-}
-
-export interface NotionRichTextProperty {
-  rich_text: NotionRichText[];
-}
-
 export interface NotionPage {
   id: string;
-  properties: Record<string, NotionTitleProperty | NotionRichTextProperty | unknown>;
+  properties: Record<string, unknown>;
 }
 
 export interface NotionBlock {
+  id?: string;
   type: string;
   [key: string]: unknown;
 }
 
 export interface NotionDatabase {
+  id?: string;
   title?: NotionRichText[];
-  [key: string]: unknown;
-}
-
-export interface NotionQueryResponse {
-  results: NotionPage[];
-  has_more: boolean;
-  next_cursor: string | null;
-}
-
-export interface NotionBlockListResponse {
-  results: NotionBlock[];
-  has_more: boolean;
-  next_cursor: string | null;
+  properties?: Record<string, { type: string }>;
 }

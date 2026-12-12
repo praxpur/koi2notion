@@ -1,4 +1,4 @@
-import { Book, Clipping } from '@/types';
+import type { Book, Clipping } from '../types';
 
 const WEEKDAY_PATTERN = /星期[一二三四五六日天]|周[一二三四五六日天]/g;
 const CN_PAGE_PATTERN = /第\s*([\d-]+)\s*页/;
@@ -10,7 +10,7 @@ export function parseClippings(rawText: string): Book[] {
   const booksMap = new Map<string, Book>();
 
   for (const section of sections) {
-    const lines = section.trim().split('\n').filter(l => l.trim());
+    const lines = section.trim().split(/\r?\n/).filter(l => l.trim());
 
     if (lines.length < 3) continue;
 

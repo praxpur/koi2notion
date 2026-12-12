@@ -2,7 +2,6 @@ import { useState, useEffect } from 'react';
 import { Save, FolderOpen, TestTube, CheckCircle, XCircle, Loader2 } from 'lucide-react';
 import { useAppStore } from '@/store';
 import { Config } from '@/types';
-import { NotionClient } from '@/utils/notion';
 
 export default function ConfigPanel() {
   const { config, setConfig, addLog } = useAppStore();
@@ -20,26 +19,10 @@ export default function ConfigPanel() {
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    loadConfig();
-  }, []);
-
-  useEffect(() => {
     if (config) {
       setFormData(config);
     }
   }, [config]);
-
-  async function loadConfig() {
-    try {
-      const loaded = await window.electronAPI.loadConfig();
-      if (loaded) {
-        setConfig(loaded);
-        addLog('配置已加载');
-      }
-    } catch (error: any) {
-      addLog(`加载配置失败: ${error.message}`);
-    }
-  }
 
   async function handleSave() {
     if (!formData.notionToken || !formData.databaseId || !formData.clippingsFile) {
@@ -80,17 +63,9 @@ export default function ConfigPanel() {
     setTestResult(null);
 
     try {
-      const client = new NotionClient(formData.notionToken);
-      const connected = await client.testConnection();
-
-      if (connected) {
-        const database = await client.getDatabase(formData.databaseId);
-        setTestResult('success');
-        addLog(`连接成功！数据库: ${database.title?.[0]?.plain_text || '未命名'}`);
-      } else {
-        setTestResult('error');
-        addLog('连接失败：请检查 Token 是否正确');
-      }
+      const name = await window.electronAPI.testConnection(formData.notionToken, formData.databaseId);
+      setTestResult('success');
+      addLog('连接成功 · 数据库 ' + (name || '未命名'));
     } catch (error: any) {
       setTestResult('error');
       addLog(`连接失败: ${error.message}`);

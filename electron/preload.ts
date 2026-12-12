@@ -1,17 +1,21 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { ElectronAPI, SyncEvent } from '../src/types';
 
-contextBridge.exposeInMainWorld('electronAPI', {
+const api: ElectronAPI = {
   selectFile: () => ipcRenderer.invoke('select-file'),
   loadConfig: () => ipcRenderer.invoke('load-config'),
-  saveConfig: (config: any) => ipcRenderer.invoke('save-config', config),
-  readClippings: (filePath: string) => ipcRenderer.invoke('read-clippings', filePath),
-  checkFileExists: (filePath: string) => ipcRenderer.invoke('check-file-exists', filePath),
-  getFileSignature: (filePath: string) => ipcRenderer.invoke('get-file-signature', filePath),
-  startWatch: (filePath: string, interval: number) => ipcRenderer.invoke('start-watch', filePath, interval),
+  saveConfig: config => ipcRenderer.invoke('save-config', config),
+  testConnection: (token, id) => ipcRenderer.invoke('test-connection', token, id),
+  runSync: config => ipcRenderer.invoke('run-sync', config),
+  startWatch: config => ipcRenderer.invoke('start-watch', config),
   stopWatch: () => ipcRenderer.invoke('stop-watch'),
-  loadSyncState: () => ipcRenderer.invoke('load-sync-state'),
-  saveSyncState: (state: any) => ipcRenderer.invoke('save-sync-state', state),
-  onFileChanged: (callback: (signature: any) => void) => {
-    ipcRenderer.on('file-changed', (_, signature) => callback(signature));
+  onSyncEvent: callback => {
+    const listener = (_: unknown, event: SyncEvent) => callback(event);
+    ipcRenderer.on('sync-event', listener);
+    return () => {
+      ipcRenderer.removeListener('sync-event', listener);
+    };
   },
-});
+};
+
+contextBridge.exposeInMainWorld('electronAPI', api);
