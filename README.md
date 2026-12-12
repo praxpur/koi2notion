@@ -1,109 +1,387 @@
-# Koi2Notion
+<div align="center">
+  <h1>📚 Koi2Notion GUI</h1>
+  <p><strong>优雅地将 Kindle 笔记同步到 Notion</strong></p>
+  <p>
+    <img src="https://img.shields.io/badge/Electron-32-47848F?style=flat&logo=electron&logoColor=white" alt="Electron">
+    <img src="https://img.shields.io/badge/React-18-61DAFB?style=flat&logo=react&logoColor=white" alt="React">
+    <img src="https://img.shields.io/badge/TypeScript-5-3178C6?style=flat&logo=typescript&logoColor=white" alt="TypeScript">
+    <img src="https://img.shields.io/badge/Tailwind-3-38BDF8?style=flat&logo=tailwindcss&logoColor=white" alt="Tailwind">
+    <img src="https://img.shields.io/badge/License-MIT-green?style=flat" alt="License">
+  </p>
+</div>
 
-将 Kindle 剪贴板（`My Clippings.txt`）中的高亮和笔记同步到 Notion 数据库。
+---
 
-## 功能
+## ✨ 功能特性
 
-- **中文剪贴板解析** — 支持 Kindle 中文系统导出的格式（页/位置/添加于/笔记）
-- **增量同步** — 基于文件签名（mtime + size）跳过未变化的文件，已同步的条目不会重复写入
-- **标题模糊匹配** — NFC 标准化 + casefold，避免因编码差异创建重复页面
-- **作者同步** — 从剪贴板解析的作者名自动写入 Notion 数据库的「作者」属性
-- **笔记关联** — 按页码/位置范围匹配，将笔记附加到对应的高亮下方
-- **Watch 模式** — 定时监听文件变化，自动触发同步
-- **自定义 Notion 客户端** — 基于 `requests`，内置重试（429/5xx/SSL），无需 `notional` 等重型依赖
+### 核心功能
+- 📖 **智能解析** - 自动识别 Kindle 中英文剪贴板格式
+- 🔄 **双向同步** - 将高亮和笔记同步到 Notion 数据库
+- 🎯 **智能去重** - NFC 标准化 + 模糊匹配，避免重复同步
+- 📝 **笔记配对** - 自动将笔记关联到对应的高亮下方
+- 👀 **文件监听** - 基于 `fs.watch` 实时检测 `My Clippings.txt` 变化并同步
+- 🔖 **书籍管理** - 自动创建书籍页面，记录作者信息
 
-## 前置条件
+### 界面特性
+- 🎨 **现代化 UI** - 基于 React + Tailwind CSS 的精美界面
+- 📊 **实时进度** - 同步过程可视化，实时显示处理状态
+- 📋 **详细日志** - 完整的操作记录，方便问题排查
+- 🧪 **连接测试** - 一键测试 Notion 连接是否正常
+- 🌓 **主题支持** - 深色/浅色主题自适应
+- 💾 **配置持久化** - 配置自动保存，重启后无需重新设置
 
-- Python 3.10+
-- 一个 Notion 集成 Token（[在此创建](https://www.notion.so/my-integrations)）
-- 目标数据库需要包含以下属性：
+---
 
-| 属性名 | 类型 | 说明 |
-|--------|------|------|
-| 书名 | title | 书名（默认标题属性，重命名为「书名」） |
-| 作者 | rich_text | 作者名 |
+## 📸 应用截图
 
-数据库需要与你的 Notion 集成共享（在数据库页面点 Share → 选择集成）。
+### 同步页面
+实时显示同步进度，清晰展示处理结果
 
-## 安装
+### 配置页面
+简洁的配置界面，一键测试连接状态
 
+### 日志页面
+详细的运行日志，便于调试和问题定位
+
+---
+
+## 🚀 快速开始
+
+### 下载安装
+
+#### Windows 用户
+在 [Releases](../../releases) 下载最新版本：
+- **安装版** (`Koi2Notion Setup x.x.x.exe`) - 推荐，自动安装到系统
+- **便携版** (`Koi2Notion x.x.x.exe`) - 单文件，无需安装
+
+#### macOS 用户
 ```bash
-cd kindle2notion
-pip install -r requirements.txt
+# 通过 npm 构建
+npm run build:mac
 ```
 
-## 配置
-
-### 交互式初始化
-
+#### Linux 用户
 ```bash
-python -m kindle2notion init
+# 通过 npm 构建
+npm run build:linux
 ```
 
-按提示输入 Notion Token、数据库 ID 和 `My Clippings.txt` 路径，会自动生成 `config.json`。
+### 首次配置
 
-### 手动配置
+#### 1️⃣ 配置 Notion
 
-在项目根目录创建 `config.json`：
+1. **创建 Notion 集成**
+   - 访问 [Notion Integrations](https://www.notion.so/my-integrations)
+   - 点击 "+ New integration"
+   - 命名（如 "Koi2Notion"）并创建
+   - 复制 **Integration Token**（格式：`secret_xxxxx`）
+
+2. **创建数据库**
+   - 在 Notion 中新建一个数据库（Database - Full page）
+   - 确保包含以下属性：
+     | 属性名 | 类型 | 说明 |
+     |--------|------|------|
+     | 书名 | Title | 书籍标题（默认标题属性需重命名为"书名"）|
+     | 作者 | Rich Text | 作者名称 |
+   
+3. **分享数据库**
+   - 点击数据库右上角 "Share"
+   - 选择你刚创建的集成
+   - 点击 "Invite"
+
+4. **获取数据库 ID**
+   - 打开数据库，复制 URL
+   - 格式：`https://www.notion.so/xxxxx?v=yyyyy`
+   - 数据库 ID 就是 `xxxxx` 部分（32位字符）
+
+#### 2️⃣ 配置 Kindle
+
+1. **连接 Kindle 设备**
+   - 使用 USB 线连接 Kindle 到电脑
+   - 或从 Kindle 云端下载
+
+2. **找到剪贴板文件**
+   - 文件路径：`Kindle/documents/My Clippings.txt`
+   - 建议将文件复制到本地固定位置
+
+3. **在应用中配置**
+   - 打开应用「配置」页面
+   - 填写 Notion Token 和数据库 ID
+   - 点击「测试连接」验证配置
+   - 选择 `My Clippings.txt` 文件路径
+   - 点击「保存配置」
+
+#### 3️⃣ 开始同步
+
+**方式一：立即同步**
+- 进入「同步」页面
+- 点击「立即同步」按钮
+- 等待同步完成，查看结果统计
+
+**方式二：自动监听**
+- 进入「同步」页面
+- 点击「开始监听」按钮
+- 应用将自动检测文件变化并同步（默认每 5 分钟检查一次）
+- 可在配置中调整监听间隔
+
+---
+
+## 🛠️ 开发指南
+
+### 技术栈
+
+| 技术 | 版本 | 用途 |
+|------|------|------|
+| Electron | 32 | 跨平台桌面框架 |
+| React | 18 | 用户界面 |
+| TypeScript | 5 | 类型安全 |
+| Tailwind CSS | 3 | 样式设计 |
+| Zustand | 5 | 状态管理 |
+| Vite | 5 | 构建工具 |
+| Vitest | 2 | 单元测试 |
+| Lucide React | - | 图标库 |
+
+### 本地开发
+
+```bash
+# 克隆仓库
+git clone <repository-url>
+cd koi2notion-gui
+
+# 安装依赖
+npm install
+
+# 开发模式（热重载）
+npm run dev
+
+# 构建主进程
+npm run build:main
+
+# 构建渲染进程
+npm run build:renderer
+
+# 构建完整应用
+npm run build
+
+# 运行单元测试
+npm test
+
+# 构建平台包
+npm run build:win      # Windows
+npm run build:mac      # macOS
+npm run build:linux    # Linux
+```
+
+### 项目结构
+
+```
+koi2notion-gui/
+├── electron/                   # Electron 主进程
+│   ├── main.ts                # 应用入口、窗口管理、IPC 处理
+│   ├── preload.ts             # 安全的 API 桥接
+│   └── tsconfig.json          # 主进程 TypeScript 配置
+├── src/
+│   ├── components/            # React 组件
+│   │   ├── ConfigPanel.tsx   # 配置页面（Token、数据库、文件选择）
+│   │   ├── SyncPanel.tsx     # 同步页面（立即同步、监听模式）
+│   │   └── LogPanel.tsx      # 日志页面（运行记录）
+│   ├── store/
+│   │   └── index.ts          # Zustand 全局状态管理
+│   ├── types/
+│   │   └── index.ts          # TypeScript 类型定义
+│   ├── utils/
+│   │   ├── notion.ts         # Notion API 客户端（查询、创建、更新）
+│   │   ├── parser.ts         # Clippings 解析器（中英文格式）
+│   │   └── parser.test.ts    # 解析器单元测试
+│   ├── App.tsx               # 主应用组件
+│   ├── main.tsx              # React 入口
+│   └── index.css             # 全局样式
+├── dist/                      # 编译输出
+│   ├── main.js               # 编译后的主进程
+│   ├── preload.js            # 编译后的预加载脚本
+│   └── renderer/             # 编译后的渲染进程
+├── release/                   # 打包产物
+├── package.json
+├── vite.config.ts
+├── vitest.config.ts          # 测试配置
+├── tailwind.config.js
+├── tsconfig.json
+└── README.md
+```
+
+### 核心模块说明
+
+#### 1. Notion API 客户端 (`utils/notion.ts`)
+```typescript
+// 主要功能
+- testConnection()      // 测试 Notion 连接
+- getDatabase()         // 获取数据库信息
+- queryPageByTitle()    // 按书名查询页面
+- createPage()          // 创建新书籍页面
+- getPageBlocks()       // 获取页面现有内容
+- appendBlocks()        // 追加新的笔记块
+- syncBookToNotion()    // 同步单本书到 Notion
+```
+
+#### 2. 剪贴板解析器 (`utils/parser.ts`)
+```typescript
+// 支持格式
+- 中文格式：第 x 页 | 位置 #xxx | 添加于 xxxx年x月x日
+- 英文格式：Page x | Location xxx | Added on Day, DD Month YYYY
+- 自动识别并配对笔记与高亮
+```
+
+#### 3. 状态管理 (`store/index.ts`)
+```typescript
+// 全局状态
+- config          // 用户配置（Token、数据库 ID、文件路径）
+- syncState       // 同步状态（进度、当前书籍、结果）
+- logs            // 运行日志
+- isWatching      // 监听状态
+```
+
+---
+
+## 📋 同步逻辑
+
+1. **读取文件** - 读取 `My Clippings.txt` 并移除 BOM
+2. **解析内容** - 按书名分组，提取高亮、笔记、页码、日期
+3. **查找页面** - 在 Notion 数据库中精确匹配书名，找不到则模糊匹配（归一化比对）
+4. **创建页面** - 如不存在，创建新页面并写入书名和作者
+5. **去重检查** - 读取已有 Quote 块，标准化对比避免重复
+6. **配对笔记** - 根据页码/位置范围，将笔记附加到对应高亮
+7. **追加内容** - 构建 Notion 块（Divider → Quote → Note → Date）
+8. **更新状态** - 记录文件签名，避免下次重复同步
+
+---
+
+## 🔧 配置说明
+
+### 配置文件位置
+
+配置文件自动保存在系统用户目录：
+- **Windows**: `%APPDATA%\kindle2notion-gui\config.json`
+- **macOS**: `~/Library/Application Support/kindle2notion-gui/config.json`
+- **Linux**: `~/.config/kindle2notion-gui/config.json`
+
+### 配置文件格式
 
 ```json
 {
-    "notion_token": "ntn_xxx",
-    "database_id": "你的数据库 ID",
-    "clippings_file": "E:\\Kindle\\documents\\My Clippings.txt",
-    "title_alias": null,
-    "watch_interval": 300
+  "notionToken": "secret_xxxxxxxxxxxxx",
+  "databaseId": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "clippingsFile": "C:\\Users\\xxx\\Documents\\My Clippings.txt",
+  "titleAlias": null,
+  "watchInterval": 300
 }
 ```
 
-| 字段 | 说明 |
-|------|------|
-| `notion_token` | Notion 集成 Token |
-| `database_id` | 目标数据库 ID（从数据库 URL 中获取） |
-| `clippings_file` | `My Clippings.txt` 的完整路径 |
-| `title_alias` | 可选，标题别名映射文件路径（JSON），用于将剪贴板中的书名映射到 Notion 中的书名 |
-| `watch_interval` | Watch 模式下的检查间隔，单位秒，默认 300 |
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `notionToken` | string | Notion Integration Token |
+| `databaseId` | string | 目标数据库 ID（32位） |
+| `clippingsFile` | string | `My Clippings.txt` 完整路径 |
+| `titleAlias` | object\|null | 书名映射表（可选） |
+| `watchInterval` | number | 文件监听间隔（秒），默认 300 |
 
-## 使用
+### 书名映射（可选）
 
-### 单次同步
+如果 Kindle 中的书名与 Notion 中不一致，可配置映射：
 
-```bash
-python -m kindle2notion
+```json
+{
+  "titleAlias": {
+    "Kindle中的书名": "Notion中的书名",
+    "三体": "《三体》刘慈欣"
+  }
+}
 ```
 
-### Watch 模式
+---
 
-```bash
-python -m kindle2notion --watch
-```
+## ❓ 常见问题
 
-监听 `My Clippings.txt` 的文件变化，检测到变化后自动同步。通过 `sync_state.json` 记录已处理的文件签名，避免重复同步。
+### Q1: 应用无法启动？
+**A:** 检查是否安装了必要的系统依赖：
+- Windows: 需要 WebView2 Runtime（通常已预装）
+- 尝试重新安装应用
 
-## 项目结构
+### Q2: 连接测试失败？
+**A:** 请确认：
+- ✅ Notion Token 格式正确（`secret_` 开头）
+- ✅ 数据库已分享给集成
+- ✅ 数据库 ID 准确（32位字符）
+- ✅ 网络连接正常
 
-```
-kindle2notion/
-├── config.json          # 配置文件（含 Token，已 gitignore）
-├── sync_state.json      # Watch 模式的状态记录
-├── kindle2notion/
-│   ├── __main__.py      # CLI 入口，配置加载，watch 循环
-│   ├── reading.py       # 读取 My Clippings.txt（UTF-8-sig + BOM 处理）
-│   ├── parsing.py       # 解析剪贴板（中英文格式）
-│   ├── exporting.py     # 导出到 Notion（去重、标题匹配、笔记配对）
-│   └── notion_client.py # Notion API 客户端
-└── tests/
-```
+### Q3: 同步后 Notion 中没有内容？
+**A:** 检查：
+- ✅ 数据库包含「书名」和「作者」属性
+- ✅ `My Clippings.txt` 格式正确
+- ✅ 查看日志页面的详细错误信息
 
-## 同步逻辑
+### Q4: 重复同步了相同内容？
+**A:** 
+- 应用会自动去重，如果出现重复：
+  - 检查书名是否完全一致（可配置 titleAlias 映射）
+  - 检查是否手动修改了 Notion 中的 Quote 块内容
 
-1. 读取并解析 `My Clippings.txt`，按书名分组
-2. 对每本书，在 Notion 数据库中查找已有页面（精确匹配 → 模糊匹配）
-3. 找不到则创建新页面，同时写入书名和作者
-4. 读取页面已有的 quote block，与待同步条目去重
-5. 将笔记按页码/位置范围配对到对应高亮
-6. 构建 block（divider → quote → 笔记 → 日期）追加到页面
+### Q5: 监听模式不工作？
+**A:**
+- 确保 `My Clippings.txt` 路径正确
+- 检查文件权限是否可读
+- 监听间隔默认 5 分钟，请耐心等待
 
-## License
+### Q6: 如何同步多个 Kindle 设备？
+**A:**
+- 可以创建多个配置文件
+- 或将多个设备的 `My Clippings.txt` 合并后同步
 
-MIT
+---
+
+## 🤝 贡献指南
+
+欢迎提交 Issue 和 Pull Request！
+
+### 开发流程
+
+1. Fork 本仓库
+2. 创建特性分支 (`git checkout -b feature/AmazingFeature`)
+3. 提交更改 (`git commit -m 'Add some AmazingFeature'`)
+4. 推送到分支 (`git push origin feature/AmazingFeature`)
+5. 提交 Pull Request
+
+### 代码规范
+
+- 使用 TypeScript 严格模式
+- 遵循 ESLint 配置
+- 组件使用函数式 + Hooks
+- 提交信息遵循 Conventional Commits
+
+---
+
+## 📄 许可证
+
+本项目采用 [MIT License](LICENSE) 开源协议。
+
+---
+
+## 🙏 致谢
+
+- 原 Python 版本：[kindle2notion](../kindle2notion)
+- UI 灵感来源：[Readest](../readest)
+- 图标库：[Lucide](https://lucide.dev/)
+- 开源框架：[Electron](https://www.electronjs.org/)、[React](https://react.dev/)、[Tailwind CSS](https://tailwindcss.com/)
+
+---
+
+## 📮 联系方式
+
+- 提交 Issue: [GitHub Issues](../../issues)
+- 讨论交流: [GitHub Discussions](../../discussions)
+
+---
+
+<div align="center">
+  <p>如果这个项目对你有帮助，请给个 ⭐️ Star 支持一下！</p>
+  <p>Made with ❤️ by Claude Opus 5</p>
+</div>
